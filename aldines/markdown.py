@@ -33,7 +33,7 @@ def document_excerpt(content):
     return ""
 
 
-def read_markdown(path):
+def read_markdown(path, corpus_title="l’édition"):
     try:
         source = path.read_bytes()
         pandoc_input = source.decode("utf-8-sig").encode("utf-8")
@@ -68,7 +68,7 @@ def read_markdown(path):
     if not name:
         title.text = name = path.stem
     if not len(publication):
-        etree.SubElement(publication, f"{TEI}p").text = "Édition numérique de l’Augustinus."
+        etree.SubElement(publication, f"{TEI}p").text = f"Édition numérique de {corpus_title}."
 
     fragment = convert("html5", "--id-prefix=md-").decode("utf-8")
     # Les seuls liens publiés sont des ancres internes et des liens HTTP(S).

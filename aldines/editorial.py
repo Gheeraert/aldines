@@ -64,8 +64,8 @@ def home(meta, image, editorial, *, seo_tags=""):
     engraving = ' class="engraving" width="911" height="1416"' if image == FRONTISPICE else ""
     return editorial_page(meta, "", f'''<section class="intro" aria-labelledby="titre">
 <div class="intro-copy">
-<p class="author">Cornelius Jansenius</p>
-<h1 id="titre" lang="la">Augustinus</h1>
+<p class="author">{esc(meta.get('author') or '')}</p>
+<h1 id="titre">{esc(meta.get('title') or '')}</h1>
 {paragraph('home_intro', ' class="summary"')}
 <a class="read-button" href="contents/">Lire l’édition <span aria-hidden="true">→</span></a>
 </div>
