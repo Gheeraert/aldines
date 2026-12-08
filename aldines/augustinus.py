@@ -21,7 +21,8 @@ XI = "{http://www.w3.org/2001/XInclude}include"
 XID = "{http://www.w3.org/XML/1998/namespace}id"
 LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 KNOWN = set("text body div p s head trailer note quote title foreign hi milestone pb cb fw lb "
-            "sic corr unclear gap choice abbr expan lg l ref seg name num date emph supplied del add".split())
+            "sic corr unclear gap choice abbr expan lg l ref seg name num date emph supplied del add "
+            "list item orig reg".split())
 # Les numéros internes font partie des URL et des sélections déjà enregistrées.
 NAMED_PARTS = {
     2: {
@@ -45,6 +46,17 @@ NAMED_PARTS = {
 
 def tag(e):
     return ET.QName(e).localname if isinstance(e.tag, str) else ""
+
+
+def safe_http_url(value):
+    """URL http(s) absolue, sans caractère de contrôle ; utilisé pour les liens Gallica (@facs)."""
+    value = (value or "").strip()
+    try:
+        url = urlsplit(value)
+        url.port
+    except ValueError:
+        return False
+    return bool(url.scheme in ("http", "https") and url.hostname) and not re.search(r"[\s\\\x00-\x1f\x7f]", value)
 
 
 def content_text(e, *, link_refs=False):
@@ -208,17 +220,26 @@ class Reader:
         if identity is None:
             self.issue("error", path, "Identité Augustinus introuvable (tome/livre/section ou chapitre).", ed)
             return None
+        return self._unit(root, path, ed, fr, identity, None)
+
+    def _unit(self, root, path, ed, fr, identity, entry, *, manuscript=False):
+        """Construction d’une unité, commune à l’Augustinus et aux lecteurs enfichables
+        (`entry` vient alors du manifeste du projet ; `manuscript` adapte le rendu des
+        repères matériels : folios Gallica, absence de <br> pour les sauts de ligne…)."""
         tome, part, book, kind, number, default_book_label = identity
-        uid = f"t{tome}.l{book:02}.{kind}{number:02}"
-        if kind == "c" and number == 0:
+        uid = entry["id"] if entry else f"t{tome}.l{book:02}.{kind}{number:02}"
+        if entry:
+            label = entry["label"]
+        elif kind == "c" and number == 0:
             label = "Préface"
         else:
             label = f"{'Section' if kind == 's' else 'Chapitre'} {number}"
-        book_label = self.project.data.get("books", {}).get(f"t{tome}.{part}", default_book_label).strip()
+        book_label = (default_book_label if entry else
+                      self.project.data.get("books", {}).get(f"t{tome}.{part}", default_book_label).strip())
         meta = metadata(root)
         source = root.find("./t:teiHeader//t:sourceDesc", NS)
         unit = Unit(uid, path, meta.get("title") or label,
-                    f"t{tome}/l{book}/{kind}{number:02}/", tome, book, label,
+                    entry["route"] if entry else f"t{tome}/l{book}/{kind}{number:02}/", tome, book, label,
                     book_label=book_label, metadata=meta, source_notice_html=clean(source, link_refs=True))
         for body in (ed, fr):
             if body is None:
@@ -246,7 +267,7 @@ class Reader:
                     self.issue("warning", path, "Correspondance française multiple : affichée auprès de la première phrase ciblée.", sentence)
         unit.translated = len({r[1:] for s in fr.iter(T + 's') for r in s.get('corresp', '').split()
                                if r.startswith('#') and r[1:] in la_ids}) if fr is not None else 0
-        renderer = Inline()
+        renderer = Inline(manuscript=manuscript)
         fheads = list(fr.iter(T + "head")) if fr is not None else []
         head_index = 0
         serial = 0
@@ -281,11 +302,18 @@ class Reader:
                 fh = fheads[head_index] if head_index < len(fheads) else None
                 head_index += 1
                 unit.rows.append(Row(anchor, renderer.render(e), renderer.render(fh) if fh is not None else "", kind="heading"))
-            elif name in ("div", "p", "trailer"):
-                style = e.get("rend", "") if e.get("rend") in ("epistola", "rubrica") else ""
-                if name in ("p", "trailer"):
+            elif name in ("div", "p", "trailer", "list", "item"):
+                # list/item (JPR) sont parcourus comme des conteneurs structurels :
+                # les <s> qu’ils contiennent restent alignés en phrases, pas en bloc.
+                if e.get("rend") in ("epistola", "rubrica"):
+                    style = e.get("rend")
+                elif e.get("type") == "piece":
+                    style = "piece"
+                else:
+                    style = ""
+                if name in ("p", "trailer", "item"):
                     paragraph_style = style
-                if name != "div":
+                if name not in ("div", "list"):
                     unit.rows.append(Row(anchor, "", "", kind="paragraph " + style))
                 if e.text and e.text.strip():
                     unit.rows.append(Row(available_anchor(f"{anchor}.text"), esc(e.text), "", kind="block"))
@@ -304,9 +332,11 @@ class Reader:
         if fr is not None:
             extras = []
             def outside(e):
-                if tag(e) in ("s", "head"):
+                if tag(e) in ("s", "head") or (manuscript and tag(e) in ("pb", "fw", "lb")):
+                    # Repères matériels (folio, titre courant, début de ligne) : déjà
+                    # affichés côté original, pas du texte dans la couche modernisée.
                     return
-                if tag(e) not in ("div", "p", "trailer"):
+                if tag(e) not in ("div", "p", "trailer", "list", "item"):
                     extras.append(renderer.render(e))
                     return
                 if e.text and e.text.strip():
@@ -340,15 +370,27 @@ class Reader:
 
 class Inline:
     """Échappe tout texte ; seules les constructions HTML ci-dessous sont émises."""
+    def __init__(self, *, manuscript=False):
+        # Repères matériels d’un manuscrit (JPR) plutôt que d’un imprimé (Augustinus) :
+        # folios liés à Gallica, sauts de ligne sans <br>.
+        self.manuscript = manuscript
+
     def render(self, e):
         name = tag(e)
         value = esc(e.text or "") + "".join(self.render(c) + esc(c.tail or "") for c in e)
         ident = f' id="{esc(e.get(XID))}"' if e.get(XID) else ""
         lang = f' lang="{esc(e.get(LANG))}"' if e.get(LANG) else ""
+        if name == "pb" and self.manuscript:
+            n = esc(e.get("n", ""))
+            facs = e.get("facs", "")
+            folio = f'<a href="{esc(facs)}" rel="noreferrer">fol. {n}</a>' if safe_http_url(facs) else f"fol. {n}"
+            return f'<span{ident} class="page-marker" aria-label="Folio du manuscrit">{folio}{value}</span>'
         if name in ("pb", "cb", "milestone", "fw"):
             cls = {"pb": "page-marker", "cb": "column-marker", "milestone": "column-marker", "fw": "material-marker"}[name]
             label = {"pb": "p. ", "cb": "col. ", "milestone": "", "fw": ""}[name]
             return f'<span{ident} class="{cls}" aria-label="Repère de l’imprimé">{label}{esc(e.get("n", ""))}{value}</span>'
+        if name == "lb" and self.manuscript:
+            return f'<span{ident} class="line-marker" data-line="{esc(e.get("n", ""))}">{value}</span>'
         if name == "lb":
             return f'<span{ident} class="line-break"></span>' if e.get("break") == "no" else f'<br{ident}>'
         if name == "note":
@@ -378,12 +420,34 @@ class Inline:
                 return f'<a{ident}{lang} href="{esc(target)}" data-tei-ref="{esc(target[1:])}">{value}</a>'
             if urlsplit(target).scheme in ("http", "https"):
                 return f'<a{ident}{lang} href="{esc(target)}" rel="noreferrer">{value}</a>'
+        if self.manuscript:
+            # Éléments propres au manuscrit : non rendus ainsi pour l’Augustinus.
+            if name == "del":
+                vertical = e.get("rend") == "vertical-line"
+                cls = "deleted-vertical" if vertical else "deleted"
+                title = ' title="biffé d’un trait vertical"' if vertical else ""
+                return f'<span{ident}{title} class="{cls}">{value}</span>'
+            if name == "add":
+                margin = e.get("place", "").startswith("margin")
+                cls = "added-margin" if margin else "added-above"
+                title = "" if margin else ' title="ajout interlinéaire"'
+                return f'<span{ident}{title} class="{cls}">{value}</span>'
+            if name == "supplied":
+                return f'<span{ident} class="supplied">[{value}]</span>'
+            if name == "unclear":
+                return f'<span{ident} class="uncertainty" title="lecture incertaine">{value}</span>'
+            if name == "list":
+                return f'<ul{ident} class="tei-list">{value}</ul>'
+            if name == "item":
+                return f'<li{ident}>{value}</li>'
         cls = {"quote": "quotation", "title": "italic", "foreign": "italic", "emph": "italic",
                "sic": "uncertainty", "unclear": "uncertainty", "corr": "correction", "lg": "verse",
                "l": "verse-line", "supplied": "uncertainty", "del": "deleted"}.get(name, "")
         if name == "hi":
-            cls = {"smallcaps": "smallcaps", "caps": "caps", "sup": "superscript",
+            cls = {"smallcaps": "smallcaps", "caps": "caps", "sup": "superscript", "underline": "underline",
                    "italic": "italic", "it": "italic"}.get(e.get("rend"), "")
+        if name == "foreign" and e.get("rend") == "underline":
+            cls = "underline"
         if e.get(LANG) == "grc":
             cls += " greek"
         if e.get("rend") == "indent":
