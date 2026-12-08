@@ -164,7 +164,7 @@
         const a = document.createElement('a');
         a.href = body.dataset.root + record.route + '#' + encodeURIComponent(record.anchor);
         const bookLabel = record.book_label || `Livre ${record.book}`;
-        a.textContent = `${bookLabel} · ${record.unit} · ${lang === 'la' ? 'Latin' : 'Français'}`;
+        a.textContent = `${bookLabel} · ${record.unit} · ${lang === 'la' ? body.dataset.layerOriginal : body.dataset.layerTranslation}`;
         const p = document.createElement('p');
         p.lang = lang;
         // Les ligatures peuvent changer la longueur normalisée : le passage
