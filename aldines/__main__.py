@@ -4,9 +4,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
 
-from .augustinus import read_corpus
 from .build import build
 from .config import load_project, ProjectError
+from .reader import read_corpus
 
 
 def main(argv=None):
@@ -45,7 +45,7 @@ def main(argv=None):
         project = load_project(args.project)
         if args.command == "check":
             corpus = read_corpus(project)
-            print(f"{len(corpus.units)} unités, {sum(u.sentences for u in corpus.units)} phrases latines.")
+            print(f"{len(corpus.units)} unités, {sum(u.sentences for u in corpus.units)} phrases alignées.")
             for issue in corpus.issues:
                 print(issue)
             return 1 if corpus.errors else 0

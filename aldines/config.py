@@ -17,13 +17,16 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
 DEFAULTS = {
     "schema_version": 1,
+    "reader": "augustinus",
     "corpus": {"id": "augustinus", "title": "", "subtitle": "Édition numérique bilingue",
                "author": "", "editor": "", "contributors": [],
                "institution": "Université de Rouen Normandie", "laboratory": "CEREdI",
                "description": "", "source_edition": "", "source_edition_url": "", "languages": ["la", "fr"],
                "status": "Édition en cours", "license": None, "citation": None,
                "identifiers": [], "publication_date": None, "version": "0.1"},
-    "sources": {"directory": "tei/t1", "master": "tei/t1/aug-t1.xml", "selection": None},
+    "sources": {"directory": "tei/t1", "master": "tei/t1/aug-t1.xml", "manifest": None, "selection": None},
+    "layers": {"original": {"label": "Texte latin", "lang": "la"},
+               "translation": {"label": "Traduction française", "lang": "fr"}},
     "editorial": {"resources": [], "credits": None, "home_image": None,
                   "home_caption": "Augustinus, tome I, Paris, 1641.\nNumérisation Google Books.",
                   "home_alt": "Frontispice gravé montrant saint Augustin brandissant un cœur enflammé, "
@@ -76,9 +79,21 @@ class Project:
 def validate(data):
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
         raise ProjectError("schema_version doit valoir 1.")
-    for group in ("corpus", "sources", "editorial", "reading", "appearance", "publication"):
+    for group in ("corpus", "sources", "editorial", "reading", "appearance", "publication", "layers"):
         if not isinstance(data.get(group), dict):
             raise ProjectError(f"{group} doit être un objet JSON.")
+    if data.get("reader", "augustinus") not in ("augustinus", "port-royal"):
+        raise ProjectError("reader : augustinus ou port-royal attendu.")
+    manifest = data["sources"].get("manifest")
+    if manifest is not None and (not isinstance(manifest, str) or not manifest.strip()):
+        raise ProjectError("sources.manifest doit être un chemin de fichier JSON ou null.")
+    if data.get("reader") == "port-royal" and not manifest:
+        raise ProjectError("sources.manifest est requis pour le lecteur port-royal.")
+    for key in ("original", "translation"):
+        layer = data["layers"].get(key)
+        if (not isinstance(layer, dict) or not isinstance(layer.get("label"), str) or not layer["label"].strip()
+                or not isinstance(layer.get("lang"), str) or not re.fullmatch(r"[a-z]{2,8}", layer.get("lang", ""))):
+            raise ProjectError(f"layers.{key} : label (texte) et lang (code de langue) requis.")
     books = data.get("books", {})
     if not isinstance(books, dict):
         raise ProjectError("books doit être un objet JSON.")

@@ -12,15 +12,34 @@ import unicodedata
 from urllib.parse import quote
 
 from . import __version__
-from .augustinus import read_corpus
 from .config import ProjectError, validate
 from .editorial import (
     FRONTISPICE, editorial_document, home, project_credits, publication_footer, publication_heading, resources,
 )
 from .markdown import read_markdown
+from .reader import read_corpus
 from .seo import page_tags, write_sitemap
 
 MARKER = ".aldines-generated"
+ROMAN_NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"]
+
+
+def tome_label(project, tome):
+    """Numérotation des tomes : chiffres romains pour le manuscrit JPR, arabes sinon."""
+    if project.data.get("reader") == "port-royal" and 1 <= tome <= len(ROMAN_NUMERALS):
+        return ROMAN_NUMERALS[tome - 1]
+    return str(tome)
+
+
+def layer_labels(project):
+    layers = project.data["layers"]
+    return layers["original"], layers["translation"]
+
+
+def navigation_labels(project):
+    if project.data.get("reader") == "port-royal":
+        return {"tome": "Tome", "group": "Année", "unit": "Mois / pièce"}
+    return {"tome": "Tome", "group": "Livre", "unit": "Section / chapitre"}
 
 
 @dataclass
@@ -60,12 +79,14 @@ def page(project, meta, title, body, current="", reader=False, *, seo_tags=""):
     page_class = "edition-page" if reader else {"": "home-page", "contents/": "contents-page"}.get(current, "")
     a = project.data["appearance"]
     reading = project.data["reading"]
+    original, translation = layer_labels(project)
     classes = " ".join("hide-" + key[5:].replace("_", "-") for key, value in reading.items()
                        if key.startswith("show_") and not value)
     css = (f":root{{--reading-font:'{a['font']}',Garamond,Georgia,serif;--text-size:{a['font_size']}px;"
            f"--leading:{a['line_height']};--measure:{a['content_width']}px;--ratio:{a['column_ratio']}%;}}")
     options = "".join(f'<option value="{value}"{" selected" if reading["default_mode"] == value else ""}>{label}</option>'
-                      for value, label in [("bilingual", "Latin · Français"), ("latin", "Latin"), ("french", "Français")])
+                      for value, label in [("bilingual", f"{original['label']} · {translation['label']}"),
+                                           ("latin", original['label']), ("french", translation['label'])])
     toolbar = f'<div class="reader-tools"><label>Lecture <select id="reading-mode">{options}</select></label>'
     toolbar += '<button id="reader-options" aria-expanded="false" aria-controls="display-options">Options d’affichage</button></div>'
     panel = f'''<fieldset id="display-options" hidden><legend>Options d’affichage</legend>
@@ -82,7 +103,8 @@ def page(project, meta, title, body, current="", reader=False, *, seo_tags=""):
 <link rel="stylesheet" href="{root}assets/site.css">
 <link rel="stylesheet" href="{root}assets/footer.css"><style>{css}</style>
 <script src="{root}assets/site.js" defer></script></head>
-<body class="{classes}" data-mode="{reading['default_mode']}" data-root="{root}" data-alignment="{a['text_align']}">
+<body class="{classes}" data-mode="{reading['default_mode']}" data-root="{root}" data-alignment="{a['text_align']}"
+data-layer-original="{esc(original['label'])}" data-layer-translation="{esc(translation['label'])}">
 <a class="skip" href="#main">Aller au contenu</a>
 <header class="site-header{' reading-header' if reader else ''}"><a class="brand" href="{root}">
 {publication_heading(meta)}</a>
@@ -93,13 +115,16 @@ def page(project, meta, title, body, current="", reader=False, *, seo_tags=""):
 </body></html>'''
 
 
-def contents(units, scan_url=""):
+def contents(project, units, scan_url="", tomes=()):
+    nav = navigation_labels(project)
+    tomes_meta = {t["tome"]: t for t in tomes}
     result = ['<p class="eyebrow">EXPLORER LE CORPUS</p><h1>Table des matières</h1>',
-              '<p>Choisissez un tome, un livre, puis une section ou un chapitre disponible.</p>',
-              '''<form id="corpus-navigator" hidden><div class="corpus-selectors">
-<label>Tome<select id="nav-tome"></select></label>
-<label>Livre<select id="nav-book"></select></label>
-<label>Section / chapitre<select id="nav-unit"></select></label></div>
+              f'<p>Choisissez un {nav["tome"].lower()}, un {nav["group"].lower()}, '
+              f'puis une unité ({nav["unit"].lower()}) disponible.</p>',
+              f'''<form id="corpus-navigator" hidden><div class="corpus-selectors">
+<label>{esc(nav["tome"])}<select id="nav-tome"></select></label>
+<label>{esc(nav["group"])}<select id="nav-book"></select></label>
+<label>{esc(nav["unit"])}<select id="nav-unit"></select></label></div>
 <p id="nav-summary" role="status"></p><a id="nav-open" class="primary">Ouvrir le texte →</a></form>''']
     if scan_url:
         result.append(f'<p><a href="{esc(scan_url)}">Consulter l’édition numérisée</a></p>')
@@ -111,7 +136,11 @@ def contents(units, scan_url=""):
             if opened:
                 result.append("</ol>")
             if u.tome != last_tome:
-                result.append(f"<h2>Tome {u.tome}</h2>")
+                result.append(f"<h2>Tome {esc(tome_label(project, u.tome))}</h2>")
+                info = tomes_meta.get(u.tome)
+                if info:
+                    result.append(f'<p class="tome-meta">{esc(info.get("shelfmark", ""))} · {esc(info.get("span", ""))} · '
+                                  f'<a href="{esc(info["gallica"])}" rel="noreferrer">Consulter sur Gallica</a></p>')
             result.append(f'<h3>{esc(u.book_label)}</h3><ol class="contents-list">')
             last_tome, last_book, opened = u.tome, u.book, True
         result.append(f'<li data-tome="{u.tome}" data-book="{u.book}" data-book-label="{esc(u.book_label)}" '
@@ -123,7 +152,10 @@ def contents(units, scan_url=""):
     return "".join(result)
 
 
-def reader_page(unit, units, index, global_anchors):
+def reader_page(project, meta, unit, units, index, global_anchors):
+    original, translation = layer_labels(project)
+    tome_text = tome_label(project, unit.tome)
+    short_title = esc((meta.get("title") or "").upper())
     nav = f'<a href="{link(unit.route, "contents/")}">Table des matières</a>'
     if index:
         nav = f'<a rel="prev" href="{link(unit.route, units[index - 1].route)}">← {esc(units[index - 1].label)}</a>' + nav
@@ -139,7 +171,8 @@ def reader_page(unit, units, index, global_anchors):
         aliases = "".join(f'<span class="tei-anchor" id="{esc(a)}"></span>' for a in alias_map.get(row.anchor, []))
         sid = f'<span class="sentence-id">{esc(row.anchor)}</span>' if row.kind == "sentence" else ""
         rows.append(f'<div{own_id} class="aligned-row {esc(row.kind)} {esc(row.style)}" data-anchor="{esc(row.anchor)}">{aliases}'
-                    f'<div class="latin" lang="la">{sid}{row.latin}</div><div class="french" lang="fr">{row.french}</div></div>')
+                    f'<div class="latin" lang="{esc(original["lang"])}">{sid}{row.latin}</div>'
+                    f'<div class="french" lang="{esc(translation["lang"])}">{row.french}</div></div>')
     rendered = "".join(rows)
     def resolve_ref(match):
         target = match.group(2)
@@ -149,11 +182,11 @@ def reader_page(unit, units, index, global_anchors):
         return f'<a{match.group(1)} href="{link(unit.route, route)}#{quote(target, safe=".")}"'
     # Seuls les liens créés par l’interpréteur portent data-tei-ref.
     rendered = re.sub(r'<a([^>]*?) href="[^"]*" data-tei-ref="([^"]+)"', resolve_ref, rendered)
-    return f'''<nav class="breadcrumb" aria-label="Fil d’Ariane"><a href="{link(unit.route)}">Accueil</a> / <a href="{link(unit.route, 'contents/')}">Tome {unit.tome} · {esc(unit.book_label)}</a> / {esc(unit.label)}
+    return f'''<nav class="breadcrumb" aria-label="Fil d’Ariane"><a href="{link(unit.route)}">Accueil</a> / <a href="{link(unit.route, 'contents/')}">Tome {esc(tome_text)} · {esc(unit.book_label)}</a> / {esc(unit.label)}
 <a class="tei-download" href="{quote(unit.file.name, safe='')}" download="{esc(unit.file.name)}" type="application/tei+xml">Télécharger le TEI</a></nav>
-<p class="eyebrow">AUGUSTINUS · TOME {unit.tome} · {esc(unit.book_label.upper())}</p><h1>{esc(unit.label)}</h1>
+<p class="eyebrow">{short_title} · TOME {esc(tome_text)} · {esc(unit.book_label.upper())}</p><h1>{esc(unit.label)}</h1>
 <nav class="unit-nav" aria-label="Unités">{nav}</nav>
-<div class="language-headings"><span>Texte latin</span><span>Traduction française</span></div>
+<div class="language-headings"><span>{esc(original['label'])}</span><span>{esc(translation['label'])}</span></div>
 <article class="reader" aria-label="Texte et traduction">{rendered}</article>
 <nav class="unit-nav" aria-label="Suite de la lecture">{nav}</nav>
 <details class="source-metadata"><summary>Notice scientifique du fichier TEI</summary><p>{esc(unit.title)}</p>
@@ -238,7 +271,7 @@ def build(project, *, only=None, output=None, progress=lambda message: None):
         def write_document(route, filename, *, credits=False):
             name = Path(filename).name
             progress(f"Conversion Markdown : {name}")
-            document = read_markdown(project.resolve(filename))
+            document = read_markdown(project.resolve(filename), meta["title"])
             write(route, editorial_document, meta, document, credits=credits, description=document.excerpt)
             (stage / route / "document.xml").write_bytes(document.tei)
             (stage / route / name).write_bytes(document.source)
@@ -279,7 +312,8 @@ def build(project, *, only=None, output=None, progress=lambda message: None):
             write("projet", project_credits, meta,
                   description=meta.get("description") or f"Projet et crédits de l’édition numérique de {meta['title']}.")
         scan_url = (project.data["corpus"].get("source_edition_url") or "").strip()
-        write("contents/", page, project, meta, "Table des matières", contents(units, scan_url), "contents/",
+        write("contents/", page, project, meta, "Table des matières",
+              contents(project, units, scan_url, corpus.metadata.get("tomes", [])), "contents/",
               description=f"Tomes, livres, sections et chapitres de l’édition numérique de {meta['title']}.")
         anchors = {}
         for u in units:
@@ -289,15 +323,16 @@ def build(project, *, only=None, output=None, progress=lambda message: None):
                 anchors[ident] = u.route
         for i, u in enumerate(units):
             progress(f"{i + 1}/{len(units)} · {u.label} · {u.book_label}")
-            title = f"{u.label} · {u.book_label} · Tome {u.tome}"
+            title = f"{u.label} · {u.book_label} · Tome {tome_label(project, u.tome)}"
             excerpt = next((row.french_text or row.latin_text for row in u.rows if row.french_text or row.latin_text), "")
-            write(u.route, page, project, meta, title, reader_page(u, units, i, anchors), u.route, reader=True,
+            write(u.route, page, project, meta, title, reader_page(project, meta, u, units, i, anchors), u.route, reader=True,
                   description=f"{title} · {meta['title']}. {excerpt}")
             # Publier le fichier original, sans sérialisation ni modification.
             shutil.copyfile(u.file, stage / u.route / u.file.name)
-        search_body = '''<p class="eyebrow">LATIN & FRANÇAIS</p><h1>Rechercher dans l’édition</h1>
+        original, translation = layer_labels(project)
+        search_body = f'''<p class="eyebrow">{esc(original['label'].upper())} & {esc(translation['label'].upper())}</p><h1>Rechercher dans l’édition</h1>
 <form id="search-form" role="search"><label for="query">Un mot ou une expression</label>
-<div class="search-box"><input id="query" type="search" required minlength="2" placeholder="Pélage, gratia…"><select id="search-language" aria-label="Langue"><option value="all">Les deux langues</option><option value="la">Latin</option><option value="fr">Français</option></select><button type="submit">Rechercher</button></div></form>
+<div class="search-box"><input id="query" type="search" required minlength="2" placeholder="Un mot, une expression…"><select id="search-language" aria-label="Langue"><option value="all">Les deux langues</option><option value="la">{esc(original['label'])}</option><option value="fr">{esc(translation['label'])}</option></select><button type="submit">Rechercher</button></div></form>
 <p id="search-status" role="status"></p><ol id="search-results"></ol>
 <script src="../assets/search-data.js" defer></script>'''
         write("search/", page, project, meta, "Recherche", search_body, "search/", indexable=False)

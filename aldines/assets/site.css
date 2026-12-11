@@ -273,6 +273,11 @@ dd {
   font-size:22px;
   margin:12px 0 6px
 }
+.tome-meta {
+  font-size:13px;
+  color:var(--muted);
+  margin:0 0 8px
+}
 .reader-tools {
   display:flex;
   justify-content:flex-end;
@@ -710,8 +715,41 @@ mark {
 .aligned-row.block>div:empty {
   display:none
 }
-.epistola>.latin,.epistola>.french {
+.epistola>.latin,.epistola>.french,.piece>.latin,.piece>.french {
   padding-left:2.5em
+}
+.underline {
+  text-decoration:underline
+}
+.deleted-vertical {
+  text-decoration:line-through;
+  border-left:2px solid var(--accent);
+  padding-left:2px
+}
+.added-above {
+  font-size:.75em;
+  vertical-align:super;
+  color:var(--muted)
+}
+.added-margin {
+  display:block;
+  font:15px/1.4 var(--reading-font);
+  font-style:italic;
+  color:var(--muted);
+  border-left:2px solid var(--line);
+  padding-left:8px;
+  margin:4px 0
+}
+.tei-list {
+  margin:8px 0;
+  padding-left:1.5em
+}
+.line-marker {
+  display:none
+}
+.page-marker a {
+  color:inherit;
+  text-decoration:none
 }
 .rubrica {
   text-align:center
